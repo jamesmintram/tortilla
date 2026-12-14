@@ -128,8 +128,7 @@ rap::node log_tab::build_page()
                     vbox{
                         // TortoiseGit's Show Whole Project the other way up, to
                         // say what's in effect: ticked, the history of the
-                        // path only. Per repository, saved as TortoiseGit's
-                        // [spec 1.9.7]; only with a path to leave out.
+                        // path only. For a file the choice is local to this tab.
                         check{rap::i18n::format(_("_Only changes to {0}"), path_text(40)),
                               only_path_}
                             .bind(page_->only_path)
@@ -139,8 +138,9 @@ rap::node log_tab::build_page()
                                 [this](bool only)
                                 {
                                     only_path_ = only;
-                                    settings::get().set("log.wholeProject." + repo_.workdir(),
-                                                        only ? "0" : "1");
+                                    if (path_is_folder_)
+                                        settings::get().set("log.wholeProject." + repo_.workdir(),
+                                                            only ? "0" : "1");
                                     if (host_) host_->tab_changed(*this);
                                     update_file_view();  // nothing is unrelated without a path
                                     reload();

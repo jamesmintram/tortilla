@@ -488,6 +488,7 @@ private:
     // The path the log was opened for, repository-relative, which the
     // history is limited to unless Show Whole Project; "" for the top.
     std::string rel_path_;
+    bool path_is_folder_ = false;
     log_model log_;
     std::unique_ptr<repo_worker> files_worker_;  // the selected commit's files
     changes_view files_;  // the selected commit's (or the working tree's) files

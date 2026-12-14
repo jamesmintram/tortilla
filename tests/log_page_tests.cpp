@@ -10,7 +10,7 @@
 //
 // The null backend's widgets keep nothing (or, its entries, no callbacks),
 // so this test's backend wraps it and builds lists, splitters, entries,
-// labels, buttons, progress bars, stacks and document tabs itself, keeping
+// labels, buttons, checks, progress bars, stacks and document tabs itself, keeping
 // what they're told and what they'd call. Its windows poison their widgets
 // as they go, and its stacks a page's as it goes: a call that reaches one
 // afterwards fails the test.
@@ -301,6 +301,7 @@ struct log_tab_test
     static const std::string& search(const log_tab& t) { return t.search_text_; }
     static const log_filter& filter(const log_tab& t) { return t.filter_; }
     static show_preset preset(const log_tab& t) { return t.show_.preset; }
+    static rap::check* only_path(log_tab& t) { return t.page_->only_path; }
     static int jump(const log_tab& t) { return t.jump_type_; }
     static void branch(log_tab& t, std::string name)
     {
@@ -665,6 +666,29 @@ public:
     void on_click(std::function<void()> f) override { click = std::move(f); }
     std::function<void()> click;
     std::string text;  // as built
+};
+
+class kept_check : public kept<rap::check>
+{
+public:
+    explicit kept_check(rap::check_state state) : value(state) {}
+    bool checked() const override { return state() == rap::check_state::checked; }
+    void set_checked(bool on) override
+    {
+        set_state(on ? rap::check_state::checked : rap::check_state::unchecked);
+    }
+    rap::check_state state() const override { touch(); return value; }
+    void set_state(rap::check_state s) override { touch(); value = s; }
+    void on_toggled(std::function<void(bool)> f) override { toggled = std::move(f); }
+    void click()
+    {
+        set_checked(!checked());
+        if (toggled) toggled(checked());
+    }
+
+private:
+    rap::check_state value;
+    std::function<void(bool)> toggled;
 };
 
 class kept_menu : public kept<rap::menu_button>
@@ -1424,6 +1448,8 @@ private:
                 b.buttons.push_back(button);
                 mine = button;
             }
+            else if (const auto* s = std::get_if<rap::spec::check>(&n.spec))
+                mine = keep<kept_check>(s->state);
             else if (std::holds_alternative<rap::spec::menu_button>(n.spec))
             {
                 b.menus.push_back(keep<kept_menu>());
@@ -3258,6 +3284,51 @@ std::string folder_name(const std::string& path)
     return rap::sys::path_to_utf8(rap::sys::path_from_utf8(path).filename());
 }
 
+// Show log on a file must not match the repository tab, even if a folder
+// log last showed the whole project. The fixture has one commit per file.
+void file_tab_tests(rap::ui& ui, const std::string& repo)
+{
+    auto opened = log_window::open(ui, repo);
+    if (!opened) return check(false, "file log: the repository opens");
+    auto w = std::move(*opened);
+    const auto dir = w->current_tab()->repo_location();
+    auto& st = settings::get();
+    st.set("log.wholeProject." + dir, "1");
+    st.set("log.show." + dir, "all");
+    const auto file = repo + "/one.txt";
+    auto tab = w->open_tab(file);
+    check(tab && w->tabs().size() == 2 && w->current_tab() == *tab &&
+              (*tab)->tab_title() == folder_name(repo) + "/one.txt",
+          "file log: a separate tab named for the file");
+    if (!tab || w->tabs().size() != 2) return;
+    auto* only = dynamic_cast<kept_check*>(log_tab_test::only_path(**tab));
+    check(only && only->enabled && only->checked(), "file log: Only changes to starts checked");
+    const page p = last_page();
+    if (!p.log || !only) return check(false, "file log: the file tab's widgets");
+    auto limited = [&]
+    {
+        return !p.log->loading() && p.log->commit_rows() == 1 && row_of(*p.log, "Make one");
+    };
+    check(pump(ui, limited), "file log: only the commit that changed the file");
+
+    w->select_tab(w->tabs().front()->id());
+    auto again = w->open_tab(file);
+    check(again && *again == *tab && w->current_tab() == *tab && w->tabs().size() == 2,
+          "file log: opening the same file selects its tab");
+
+    only->click();
+    check(loaded(ui, p) && row_of(*p.log, "Make two") &&
+              log_tab_test::preset(**tab) == show_preset::all,
+          "file log: unticking restores the whole history and branch preset");
+    only->click();
+    check(pump(ui, limited) && st.value("log.wholeProject." + dir) == "1",
+          "file log: limiting the tab again leaves the folder preference alone");
+    w.reset();
+    settle(ui);
+    st.remove("log.wholeProject." + dir);
+    st.remove("log.show." + dir);
+}
+
 // Repositories as document tabs in one log window: each keeps what it
 // shows as the others are shown, one already open is selected rather than
 // opened again, they're reordered, one closes mid-load without anything
@@ -4988,6 +5059,7 @@ void run_log_page_tests(const std::string& root)
         others.push_back(at);
     }
     g_stale_calls = 0;
+    file_tab_tests(ui, others[0]);
     tab_tests(ui, repo, others[0], others[1]);
     toolbar_tests(ui, repo, others[0]);
     settings_close_failure_tests(ui, repo, others[0], root);

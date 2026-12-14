@@ -141,6 +141,12 @@ log_tab::log_tab(rap::ui& ui, repo repo, std::string path)
 {
     if (!repo_.workdir().empty())
         if (auto rel = repo_relative(repo_.workdir(), path_)) rel_path_ = std::move(*rel);
+    if (!rel_path_.empty())
+    {
+        std::error_code ec;
+        path_is_folder_ = std::filesystem::is_directory(
+            std::filesystem::symlink_status(rap::sys::path_from_utf8(path_), ec));
+    }
     // When the working-tree status arrives, refresh it if it's on show.
     log_.on_working_tree(
         [this]
@@ -306,10 +312,7 @@ bool log_tab::path_limited() const
 std::string log_tab::path_text(size_t limit) const
 {
     std::string text = rel_path_;
-    std::error_code ec;
-    if (std::filesystem::is_directory(std::filesystem::symlink_status(
-            rap::sys::path_from_utf8(repo_.workdir()) / rap::sys::path_from_utf8(rel_path_), ec)))
-        text += '/';
+    if (path_is_folder_) text += '/';
     if (limit && text.size() > limit)
     {
         // Whole UTF-8 characters either side of the ellipsis.
@@ -418,8 +421,9 @@ void log_tab::load_options()
         std::string v = st.value(key);
         return v.empty() ? fallback : std::strtol(v.c_str(), nullptr, 10);
     };
-    // TortoiseGit's Show Whole Project, per repository [spec 1.9.7].
-    only_path_ = st.value("log.wholeProject." + repo_.workdir()) != "1";
+    // Remember Show Whole Project for folders [spec 1.9.7]. A file always
+    // starts with its own history, even when the repository is already open.
+    if (path_is_folder_) only_path_ = st.value("log.wholeProject." + repo_.workdir()) != "1";
     // Ref names have no spaces.
     ref_history_.clear();
     const std::string history = st.value("log.refHistory." + repo_.workdir());
@@ -1500,6 +1504,12 @@ void log_tab::apply_follow()
         refs_before_follow_ = before_pick_.value_or(show_.preset);
         set_show(show_preset::current);
     }
+    else if (!following && refs_before_follow_)
+    {
+        // Either Follow renames or Only changes to was unticked.
+        set_show(*refs_before_follow_);
+        refs_before_follow_.reset();
+    }
 }
 
 // A log of one file (not a folder), which renames can be followed for.
@@ -1533,11 +1543,6 @@ rap::menu log_tab::walk_menu()
             [this, following]
             {
                 walk_options_.follow = !following;
-                if (!walk_options_.follow && refs_before_follow_)
-                {
-                    set_show(*refs_before_follow_);
-                    refs_before_follow_.reset();
-                }
                 update_walk_button();
                 reload();
             },
